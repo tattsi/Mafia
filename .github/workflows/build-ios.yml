@@ -35,7 +35,7 @@ jobs:
       - name: Fetch PhysX 2.8.3 DLLs (physx/)
         run: |
           mkdir -p /tmp/physx_msi "$HOME/mafia2-re-data/game/physx" physx-out
-          curl -fL "https://us.download.nvidia.com/Windows/9.13.0604/PhysX-9.13.0604-SystemSoftware-Legacy.msi" -o /tmp/physx.msi
+          curl -fL "https://us.download.nvidia.com/Windows/9.12.1031/PhysX-9.12.1031-SystemSoftware.msi" -o /tmp/physx.msi
           msiextract -C /tmp/physx_msi /tmp/physx.msi
           echo "=== Found PhysXCore ==="
           find /tmp/physx_msi -iname "*PhysXCore*.dll"
