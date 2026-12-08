@@ -5,7 +5,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15 # можно заменить на macos-26, если доступен
+    runs-on: macos-15
 
     steps:
       - name: Checkout game binaries
@@ -34,12 +34,20 @@ jobs:
 
       - name: Fetch PhysX 2.8.3 DLLs (physx/)
         run: |
-          mkdir -p /tmp/physx_msi "$HOME/mafia2-re-data/game/physx"
+          mkdir -p /tmp/physx_msi "$HOME/mafia2-re-data/game/physx" physx-out
           curl -fL "https://us.download.nvidia.com/Windows/9.13.0604/PhysX-9.13.0604-SystemSoftware-Legacy.msi" -o /tmp/physx.msi
           msiextract -C /tmp/physx_msi /tmp/physx.msi
-          PHYSX_DIR=$(find /tmp/physx_msi -type d -name "v2.8.3" | head -n 1)
-          cp "$PHYSX_DIR/PhysXCore.dll" "$HOME/mafia2-re-data/game/physx/PhysXCore_283.dll"
-          cp "$PHYSX_DIR/NxCooking.dll" "$HOME/mafia2-re-data/game/physx/NxCooking_283.dll"
+          echo "=== Found PhysXCore ==="
+          find /tmp/physx_msi -iname "*PhysXCore*.dll"
+          PHYSX_CORE=$(find /tmp/physx_msi -iname "*PhysXCore*.dll" | grep -i "2.*8.*3" | grep -iv "64" | head -n 1)
+          NX_COOKING=$(find /tmp/physx_msi -iname "*NxCooking*.dll" | grep -i "2.*8.*3" | grep -iv "64" | head -n 1)
+          if [ -z "$PHYSX_CORE" ] || [ -z "$NX_COOKING" ]; then
+            echo "ERROR: PhysX 2.8.3 DLLs not found!"
+            exit 1
+          fi
+          cp "$PHYSX_CORE" "$HOME/mafia2-re-data/game/physx/PhysXCore_283.dll"
+          cp "$NX_COOKING" "$HOME/mafia2-re-data/game/physx/NxCooking_283.dll"
+          cp "$HOME/mafia2-re-data/game/physx/"*.dll physx-out/
           ls -lh "$HOME/mafia2-re-data/game/physx"
 
       - name: Clone DXVK fork
@@ -74,4 +82,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MafiaII-PhysX-283
-          path: ~/mafia2-re-data/game/physx/
+          path: physx-out/
