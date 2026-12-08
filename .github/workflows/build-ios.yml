@@ -66,13 +66,18 @@ jobs:
                   if f.lower().endswith(".dll"):
                       found_bins[f.lower()] = os.path.join(root, f)
 
+          missing_apex = []
           for target in apex_targets:
               src = found_bins.get(target.lower())
               if src:
-                  shutil.copy2(src, os.path.join(physx_dir, target))
+                  for d in [physx_dir, "physx-out"]:
+                      shutil.copy2(src, os.path.join(d, target))
                   print(f"Prepared {target}")
               else:
-                  print(f"WARNING: {target} not found in game-bins")
+                  missing_apex.append(target)
+
+          if missing_apex:
+              raise SystemExit("ERROR: Missing APEX DLLs in repo: " + ", ".join(missing_apex))
 
           core_src = found_bins.get("physxcore_283.dll") or found_bins.get("physxcore.dll")
           cook_src = found_bins.get("nxcooking_283.dll") or found_bins.get("nxcooking.dll")
@@ -83,15 +88,21 @@ jobs:
                   "(from Mafia II Redist) into the repository!"
               )
 
-          for d in [physx_dir, "physx-out"]:
-              shutil.copy2(core_src, os.path.join(d, "PhysXCore_283.dll"))
-              shutil.copy2(cook_src, os.path.join(d, "NxCooking_283.dll"))
-
           pe = pefile.PE(core_src)
           imports = [e.dll.decode(errors="ignore") for e in getattr(pe, "DIRECTORY_ENTRY_IMPORT", [])]
           print(f"Using repository PhysXCore_283.dll: {core_src} (SizeOfImage={hex(pe.OPTIONAL_HEADER.SizeOfImage)})")
           print(f"Using repository NxCooking_283.dll: {cook_src}")
           print("PhysXCore imports:", ", ".join(imports))
+
+          if any("cudart32_41" in i.lower() for i in imports):
+              raise SystemExit(
+                  "ERROR: This PhysXCore_283.dll is the 2012 build (needs cudart32_41_22.dll, which crashes the port)! "
+                  "Replace it with the 2010 PhysXCore_283.dll (SizeOfImage=0x2f8000)."
+              )
+
+          for d in [physx_dir, "physx-out"]:
+              shutil.copy2(core_src, os.path.join(d, "PhysXCore_283.dll"))
+              shutil.copy2(cook_src, os.path.join(d, "NxCooking_283.dll"))
           EOF
           ls -lh "$HOME/mafia2-re-data/physx"
 
@@ -100,8 +111,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: mafia2-ios/re/decomp
-          key: ghidra-decomp-v5-${{ hashFiles('game-bins/**/Mafia2.exe', 'game-bins/**/mafia2.exe', 'game-bins/**/*PhysXCore*.dll', 'game-bins/**/*physxcore*.dll', 'game-bins/**/*NxCooking*.dll', 'game-bins/**/*nxcooking*.dll') }}
+          key: ghidra-decomp-v6-${{ hashFiles('game-bins/**/Mafia2.exe', 'game-bins/**/mafia2.exe', 'game-bins/**/*.dll') }}
           restore-keys: |
+            ghidra-decomp-v5-${{ hashFiles('game-bins/**/Mafia2.exe', 'game-bins/**/mafia2.exe') }}
             ghidra-decomp-v4-${{ hashFiles('game-bins/**/Mafia2.exe', 'game-bins/**/mafia2.exe') }}
 
       - name: Setup JDK 25 for Ghidra
@@ -120,8 +132,8 @@ jobs:
           set -eu
           ROOT=$(pwd)
 
-          # Переэкспортируем только PhysXCore и NxCooking, сохраняя кэш mafia2.exe и APEX
-          rm -rf re/decomp/physxcore re/decomp/nxcooking
+          # Переэкспортируем PhysX и APEX под новые DLL, сохраняя кэш mafia2.exe
+          rm -rf re/decomp/physxcore re/decomp/nxcooking re/decomp/apex_*
 
           SCRIPT_DIR="$ROOT/tools/ghidra"
           mkdir -p "$SCRIPT_DIR"
@@ -222,7 +234,7 @@ jobs:
           path: mafia2-ios/re/decomp
           retention-days: 1
 
-      - name: Upload PhysX DLLs for iPhone
+      - name: Upload PhysX & APEX DLLs for iPhone
         uses: actions/upload-artifact@v4
         with:
           name: MafiaII-PhysX-283
@@ -251,7 +263,7 @@ jobs:
           name: re-decomp
           path: mafia2-ios/re/decomp
 
-      - name: Download PhysX 2.8.3 DLLs
+      - name: Download PhysX & APEX DLLs
         uses: actions/download-artifact@v4
         with:
           name: MafiaII-PhysX-283
@@ -273,7 +285,6 @@ jobs:
           EXE=$(find game-bins -maxdepth 3 -iname "mafia2.exe" | head -n 1)
           cp "$EXE" "$DATA/game/pc/mafia2.exe"
           find game-bins -maxdepth 3 -iname "*.dll" -exec cp {} "$DATA/game/pc/" \;
-          find game-bins -maxdepth 3 -iname "APEX_*.dll" -exec cp {} "$DATA/physx/" \;
           cp physx-283/*.dll "$DATA/physx/"
 
           ls -lh "$DATA/game/pc" "$DATA/physx"
