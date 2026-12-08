@@ -41,12 +41,12 @@ jobs:
           mkdir -p "$HOME/mafia2-re-data/game/pc" "$HOME/mafia2-re-data/physx" physx-out
           cp "$EXE" "$HOME/mafia2-re-data/game/pc/mafia2.exe"
 
-      - name: Install tools & fetch PhysX 2.8.3 + APEX DLLs
+      - name: Prepare PhysX 2.8.3 + APEX DLLs from repo
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq msitools python3-pefile jq unzip
+          sudo apt-get install -y -qq python3-pefile jq unzip
           python3 - << 'EOF'
-          import os, shutil, subprocess, pefile
+          import os, shutil, pefile
 
           apex_targets = [
               "APEX_release.dll",
@@ -74,66 +74,24 @@ jobs:
               else:
                   print(f"WARNING: {target} not found in game-bins")
 
-          urls = [
-              "https://us.download.nvidia.com/Windows/9.12.1031/PhysX-9.12.1031-SystemSoftware.msi",
-              "https://us.download.nvidia.com/Windows/9.12.0613/PhysX-9.12.0613-SystemSoftware.msi",
-              "https://us.download.nvidia.com/Windows/9.12.0213/PhysX-9.12.0213-SystemSoftware.msi",
-              "https://us.download.nvidia.com/Windows/9.11.1107/PhysX-9.11.1107-SystemSoftware.msi",
-              "https://us.download.nvidia.com/Windows/9.13.0604/PhysX-9.13.0604-SystemSoftware-Legacy.msi",
-          ]
+          core_src = found_bins.get("physxcore_283.dll") or found_bins.get("physxcore.dll")
+          cook_src = found_bins.get("nxcooking_283.dll") or found_bins.get("nxcooking.dll")
 
-          def get_pe_info(path):
-              pe = pefile.PE(path, fast_load=True)
-              pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"]])
-              is_x86 = (pe.FILE_HEADER.Machine == 0x14c)
-              ver = ""
-              if hasattr(pe, "VS_FIXEDFILEINFO") and pe.VS_FIXEDFILEINFO:
-                  v = pe.VS_FIXEDFILEINFO[0]
-                  ver = f"{v.FileVersionMS >> 16}.{v.FileVersionMS & 0xFFFF}.{v.FileVersionLS >> 16}.{v.FileVersionLS & 0xFFFF}"
-              return ver, is_x86
+          if not core_src or not cook_src:
+              raise SystemExit(
+                  "ERROR: Upload your 2010 PhysXCore_283.dll and NxCooking_283.dll "
+                  "(from Mafia II Redist) into the repository!"
+              )
 
-          found = False
-          for url in urls:
-              name = url.rsplit("/", 1)[-1]
-              msi_path = f"/tmp/{name}"
-              extract_dir = f"/tmp/ext_{name}"
-              shutil.rmtree(extract_dir, ignore_errors=True)
-              os.makedirs(extract_dir, exist_ok=True)
+          for d in [physx_dir, "physx-out"]:
+              shutil.copy2(core_src, os.path.join(d, "PhysXCore_283.dll"))
+              shutil.copy2(cook_src, os.path.join(d, "NxCooking_283.dll"))
 
-              r = subprocess.run(["curl", "-fsSL", url, "-o", msi_path])
-              if r.returncode != 0:
-                  continue
-
-              subprocess.run(["msiextract", "-C", extract_dir, msi_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-
-              for root, _, files in os.walk(extract_dir):
-                  lower_map = {f.lower(): os.path.join(root, f) for f in files}
-                  if "physxcore.dll" not in lower_map:
-                      continue
-                  core_path = lower_map["physxcore.dll"]
-                  try:
-                      ver, is_x86 = get_pe_info(core_path)
-                  except Exception:
-                      continue
-
-                  if is_x86 and (ver.startswith("2.8.3.") or "2.8.3" in root):
-                      cooking_path = (
-                          lower_map.get("nxcooking.dll")
-                          or lower_map.get("physxcooking.dll")
-                          or next((p for k, p in lower_map.items() if "cooking" in k and k.endswith(".dll")), None)
-                      )
-                      if cooking_path:
-                          for d in [physx_dir, "physx-out"]:
-                              shutil.copy2(core_path, os.path.join(d, "PhysXCore_283.dll"))
-                              shutil.copy2(cooking_path, os.path.join(d, "NxCooking_283.dll"))
-                          print(f"SUCCESS: PhysX {ver} from {name}")
-                          found = True
-                          break
-              if found:
-                  break
-
-          if not found:
-              raise SystemExit("ERROR: PhysX 2.8.3 x86 DLLs not found!")
+          pe = pefile.PE(core_src)
+          imports = [e.dll.decode(errors="ignore") for e in getattr(pe, "DIRECTORY_ENTRY_IMPORT", [])]
+          print(f"Using repository PhysXCore_283.dll: {core_src} (SizeOfImage={hex(pe.OPTIONAL_HEADER.SizeOfImage)})")
+          print(f"Using repository NxCooking_283.dll: {cook_src}")
+          print("PhysXCore imports:", ", ".join(imports))
           EOF
           ls -lh "$HOME/mafia2-re-data/physx"
 
@@ -142,7 +100,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: mafia2-ios/re/decomp
-          key: ghidra-decomp-v4-${{ hashFiles('game-bins/**/Mafia2.exe', 'game-bins/**/mafia2.exe') }}
+          key: ghidra-decomp-v5-${{ hashFiles('game-bins/**/Mafia2.exe', 'game-bins/**/mafia2.exe', 'game-bins/**/*PhysXCore*.dll', 'game-bins/**/*physxcore*.dll', 'game-bins/**/*NxCooking*.dll', 'game-bins/**/*nxcooking*.dll') }}
+          restore-keys: |
+            ghidra-decomp-v4-${{ hashFiles('game-bins/**/Mafia2.exe', 'game-bins/**/mafia2.exe') }}
 
       - name: Setup JDK 25 for Ghidra
         if: steps.cache-decomp.outputs.cache-hit != 'true'
@@ -159,6 +119,9 @@ jobs:
         run: |
           set -eu
           ROOT=$(pwd)
+
+          # Переэкспортируем только PhysXCore и NxCooking, сохраняя кэш mafia2.exe и APEX
+          rm -rf re/decomp/physxcore re/decomp/nxcooking
 
           SCRIPT_DIR="$ROOT/tools/ghidra"
           mkdir -p "$SCRIPT_DIR"
