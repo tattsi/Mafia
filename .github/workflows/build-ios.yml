@@ -22,7 +22,7 @@ jobs:
 
       - name: Install build tools
         run: |
-          brew install meson ninja cmake pkg-config glslang nasm yasm msitools
+          brew install meson ninja cmake pkg-config glslang nasm yasm msitools jq
           python3 -m pip install --break-system-packages capstone pefile
 
       - name: Prepare game binaries (pc/)
@@ -71,10 +71,8 @@ jobs:
               shutil.rmtree(extract_dir, ignore_errors=True)
               os.makedirs(extract_dir, exist_ok=True)
 
-              print(f"--- Trying {name} ---")
               r = subprocess.run(["curl", "-fsSL", url, "-o", msi_path])
               if r.returncode != 0:
-                  print(f"  Skip (download failed)")
                   continue
 
               subprocess.run(["msiextract", "-C", extract_dir, msi_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
@@ -89,9 +87,6 @@ jobs:
                   except Exception:
                       continue
 
-                  if ver.startswith("2.8.") or "2.8.3" in root:
-                      print(f"  {ver} | x86={is_x86} | {os.path.basename(root)} | {sorted(files)}")
-
                   if is_x86 and (ver.startswith("2.8.3.") or "2.8.3" in root):
                       cooking_path = (
                           lower_map.get("nxcooking.dll")
@@ -102,21 +97,123 @@ jobs:
                           for d in out_dirs:
                               shutil.copy2(core_path, os.path.join(d, "PhysXCore_283.dll"))
                               shutil.copy2(cooking_path, os.path.join(d, "NxCooking_283.dll"))
-                          print(f"SUCCESS: {ver} from {name} ({os.path.basename(cooking_path)})")
+                          print(f"SUCCESS: {ver} from {name}")
                           found = True
                           break
               if found:
                   break
 
           if not found:
-              raise SystemExit("ERROR: PhysX 2.8.3 x86 DLLs not found in any NVIDIA MSI!")
+              raise SystemExit("ERROR: PhysX 2.8.3 x86 DLLs not found!")
           EOF
-          ls -lh "$HOME/mafia2-re-data/game/physx"
 
       - name: Clone DXVK fork
         run: |
           mkdir -p "$HOME/mafia2-re-data/src"
           git clone --recursive https://github.com/VinTeRuS/dxvk.git "$HOME/mafia2-re-data/src/dxvk"
+
+      - name: Build iOS dependencies (MoltenVK, SDL2, FFmpeg, DXVK)
+        run: |
+          set -e
+          IOS_PREFIX="$HOME/mafia2-re-data/ios"
+          mkdir -p "$IOS_PREFIX/include" "$IOS_PREFIX/lib" /tmp/deps
+          IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          CLANG=$(xcrun --sdk iphoneos -f clang)
+          CLANGXX=$(xcrun --sdk iphoneos -f clang++)
+          AR=$(xcrun --sdk iphoneos -f ar)
+          RANLIB=$(xcrun --sdk iphoneos -f ranlib)
+          STRIP=$(xcrun --sdk iphoneos -f strip)
+          NCPU=$(sysctl -n hw.ncpu)
+
+          echo "=== 1. MoltenVK ==="
+          MVK_URL=$(curl -fsSL https://api.github.com/repos/KhronosGroup/MoltenVK/releases/latest | jq -r '.assets[] | select(.name | test("MoltenVK-.*\\.tar$")) | .browser_download_url' | head -n 1)
+          curl -fsSL "$MVK_URL" -o /tmp/deps/moltenvk.tar
+          mkdir -p /tmp/deps/mvk
+          tar -xf /tmp/deps/moltenvk.tar -C /tmp/deps/mvk
+          cp -R /tmp/deps/mvk/MoltenVK/include/* "$IOS_PREFIX/include/"
+          find /tmp/deps/mvk -path "*iOS*" -name "libMoltenVK.*" -exec cp {} "$IOS_PREFIX/lib/" \;
+          find /tmp/deps/mvk -path "*ios-arm64*" -name "libMoltenVK.*" -exec cp {} "$IOS_PREFIX/lib/" \;
+
+          echo "=== 2. SDL2 ==="
+          git clone --depth 1 --branch release-2.30.10 https://github.com/libsdl-org/SDL.git /tmp/deps/sdl2
+          cmake -S /tmp/deps/sdl2 -B /tmp/deps/sdl2-build -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
+            -DCMAKE_INSTALL_PREFIX="$IOS_PREFIX" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DSDL_TEST=OFF
+          cmake --build /tmp/deps/sdl2-build -j"$NCPU"
+          cmake --install /tmp/deps/sdl2-build
+
+          echo "=== 3. FFmpeg ==="
+          git clone --depth 1 --branch n7.1 https://github.com/FFmpeg/FFmpeg.git /tmp/deps/ffmpeg
+          (
+            cd /tmp/deps/ffmpeg
+            ./configure \
+              --prefix="$IOS_PREFIX" \
+              --enable-cross-compile \
+              --arch=arm64 \
+              --target-os=darwin \
+              --cc="$CLANG" \
+              --cxx="$CLANGXX" \
+              --ar="$AR" \
+              --ranlib="$RANLIB" \
+              --strip="$STRIP" \
+              --sysroot="$IOS_SDK" \
+              --extra-cflags="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=17.0" \
+              --extra-ldflags="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=17.0" \
+              --enable-static \
+              --disable-shared \
+              --disable-programs \
+              --disable-doc \
+              --disable-avdevice \
+              --disable-postproc \
+              --disable-videotoolbox \
+              --disable-audiotoolbox \
+              --disable-securetransport \
+              --disable-asm
+            make -j"$NCPU"
+            make install
+          )
+
+          echo "=== 4. DXVK (iOS arm64) ==="
+          cat > /tmp/deps/ios-cross.txt << EOF
+          [binaries]
+          c = '$CLANG'
+          cpp = '$CLANGXX'
+          ar = '$AR'
+          strip = '$STRIP'
+
+          [built-in options]
+          c_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=17.0', '-I$IOS_PREFIX/include']
+          cpp_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=17.0', '-I$IOS_PREFIX/include']
+          c_link_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=17.0', '-L$IOS_PREFIX/lib']
+          cpp_link_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=17.0', '-L$IOS_PREFIX/lib']
+
+          [host_machine]
+          system = 'darwin'
+          subsystem = 'ios'
+          cpu_family = 'aarch64'
+          cpu = 'arm64'
+          endian = 'little'
+          EOF
+
+          meson setup /tmp/deps/dxvk-build "$HOME/mafia2-re-data/src/dxvk" \
+            --cross-file /tmp/deps/ios-cross.txt \
+            --prefix="$IOS_PREFIX" \
+            --libdir=lib \
+            --buildtype=release \
+            --default-library=both \
+            -Denable_d3d9=true \
+            -Denable_d3d10=false \
+            -Denable_d3d11=false \
+            -Denable_dxgi=false
+          ninja -C /tmp/deps/dxvk-build -j"$NCPU"
+          ninja -C /tmp/deps/dxvk-build install
+
+          echo "=== Installed iOS libs ==="
+          ls -lh "$IOS_PREFIX/lib"
 
       - name: Recompile game & PhysX/APEX to C
         working-directory: mafia2-ios
@@ -124,6 +221,14 @@ jobs:
           sh tools/regen_main.sh
           sh tools/regen_main.sh
           sh tools/regen_extra.sh
+
+      - name: Inspect iOS build scripts
+        working-directory: mafia2-ios
+        run: |
+          echo "=== src/native/Makefile ==="
+          cat src/native/Makefile
+          echo "=== apple/make-ipa.sh ==="
+          cat apple/make-ipa.sh
 
       - name: Build iOS binary
         working-directory: mafia2-ios
