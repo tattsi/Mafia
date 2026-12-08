@@ -17,6 +17,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: dedsec-reth0/mafia2-ios
+          submodules: recursive
           path: mafia2-ios
 
       - name: Verify Mafia2.exe (GOG check)
@@ -47,7 +48,6 @@ jobs:
           python3 - << 'EOF'
           import os, shutil, subprocess, pefile
 
-          # 1. Копируем APEX DLLs из репозитория с точными именами
           apex_targets = [
               "APEX_release.dll",
               "APEX_Clothing.dll",
@@ -74,7 +74,6 @@ jobs:
               else:
                   print(f"WARNING: {target} not found in game-bins")
 
-          # 2. Скачиваем и извлекаем 32-битный PhysX 2.8.3
           urls = [
               "https://us.download.nvidia.com/Windows/9.12.1031/PhysX-9.12.1031-SystemSoftware.msi",
               "https://us.download.nvidia.com/Windows/9.12.0613/PhysX-9.12.0613-SystemSoftware.msi",
@@ -159,6 +158,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
+          ROOT=$(pwd)
+
+          SCRIPT_FILE=$(find -L "$ROOT" -name "ExportFunctions.java" | head -n 1 || true)
+          if [ -z "$SCRIPT_FILE" ]; then
+            echo "ERROR: ExportFunctions.java not found in mafia2-ios (even with submodules)!"
+            echo "=== Available .java / ghidra files ==="
+            find -L "$ROOT" \( -iname "*.java" -o -iname "*ghidra*" \) | head -n 40
+            exit 1
+          fi
+          SCRIPT_DIR=$(dirname "$SCRIPT_FILE")
+          echo "Using Ghidra script: $SCRIPT_FILE"
+
           GHIDRA_URL=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/latest \
             | jq -r '.assets[] | select(.name | test("^ghidra_.*_PUBLIC_.*\\.zip$")) | .browser_download_url' | head -n 1)
           echo "Downloading Ghidra: $GHIDRA_URL"
@@ -176,7 +187,6 @@ jobs:
           fi
           echo "Host RAM: ${MEM_GB}G -> exe=$EXE_MEM, dll=$DLL_MEM, parallel=$MAX_JOBS"
 
-          ROOT=$(pwd)
           GAME="$HOME/mafia2-re-data/game"
           PHYSX="$HOME/mafia2-re-data/physx"
           mkdir -p build/ghidra
@@ -188,7 +198,7 @@ jobs:
             mkdir -p "$(dirname "$csv")" "build/ghidra/p_$(basename "$img")"
             start=$(date +%s)
             GHIDRA_HEADLESS_MAXMEM=$mem "$GHIDRA/support/analyzeHeadless" "build/ghidra/p_$(basename "$img")" m2 \
-              -import "$img" -overwrite -scriptPath "$ROOT/tools/ghidra" \
+              -import "$img" -overwrite -scriptPath "$SCRIPT_DIR" \
               -postScript ExportFunctions.java "$ROOT/$csv" -deleteProject \
               > "build/ghidra/$(basename "$img").log" 2>&1 || true
             if [ -s "$csv" ]; then
@@ -200,10 +210,8 @@ jobs:
             fi
           }
 
-          # Сначала анализируем mafia2.exe отдельно (самый тяжелый)
           run_one "$GAME/pc/mafia2.exe" re/decomp/functions.csv "$EXE_MEM"
 
-          # Затем параллельно анализируем PhysX и APEX DLLs
           for i in physxcore:PhysXCore_283 nxcooking:NxCooking_283 apex_release:APEX_release apex_clothing:APEX_Clothing \
                    apex_destructible:APEX_Destructible apex_emitter:APEX_Emitter apex_iofx:APEX_IOFX apex_particles:APEX_Particles; do
             while [ "$(jobs -p | wc -l)" -ge "$MAX_JOBS" ]; do sleep 2; done
@@ -266,6 +274,7 @@ jobs:
 
           python3 -m venv "$DATA/venv"
           "$DATA/venv/bin/pip" -q install meson ninja cmake capstone pefile pkgconf
+          export PATH="$DATA/venv/bin:$PATH"
           if [ ! -x "$DATA/venv/bin/pkg-config" ]; then
             ln -sf "$(command -v pkgconf || command -v pkg-config)" "$DATA/venv/bin/pkg-config"
           fi
@@ -294,7 +303,6 @@ jobs:
           set -e
           sh apple/build-deps.sh ios
 
-          # Собираем Bink-only FFmpeg, только если Xcode-проект его реально линкует
           if grep -qiE "avcodec|ffmpeg" apple/ios/MafiaII.xcodeproj/project.pbxproj; then
             FFMPEG_PREFIX="$HOME/mafia2-re-data/ios/ffmpeg"
             if [ ! -f "$FFMPEG_PREFIX/lib/libavcodec.a" ]; then
@@ -349,7 +357,6 @@ jobs:
             fi
           fi
 
-          # Освобождаем место на 14 ГБ диске macOS (не трогая dxvk/build-ios и MoltenVK)
           rm -rf "$HOME/mafia2-re-data/src/build-glslang" "$HOME/mafia2-re-data/src/glslang" "$HOME/mafia2-re-data/src/build-sdl2-ios"
 
       - name: Recompile & build iOS static libs (prepare-game.sh)
