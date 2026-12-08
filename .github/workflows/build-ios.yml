@@ -323,68 +323,69 @@ jobs:
             ~/mafia2-re-data/ios
             ~/mafia2-re-data/src
             ~/mafia2-re-data/host
-          key: apple-deps-ios-v3
+          key: apple-deps-ios-v4
+          save-always: true
 
-      - name: Build Apple dependencies (SDL2, DXVK, MoltenVK)
+      - name: Build Apple dependencies (SDL2, DXVK, MoltenVK, Bink FFmpeg)
         working-directory: mafia2-ios
         run: |
           set -e
           sh apple/build-deps.sh ios
 
-          if grep -qiE "avcodec|ffmpeg" apple/ios/MafiaII.xcodeproj/project.pbxproj; then
-            FFMPEG_PREFIX="$HOME/mafia2-re-data/ios/ffmpeg"
-            if [ ! -f "$FFMPEG_PREFIX/lib/libavcodec.a" ]; then
-              echo "== Building Bink-only FFmpeg for iOS =="
-              IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-              CLANG=$(xcrun --sdk iphoneos -f clang)
-              CLANGXX=$(xcrun --sdk iphoneos -f clang++)
-              AR=$(xcrun --sdk iphoneos -f ar)
-              RANLIB=$(xcrun --sdk iphoneos -f ranlib)
-              STRIP=$(xcrun --sdk iphoneos -f strip)
-              NCPU=$(sysctl -n hw.ncpu)
+          FFMPEG_PREFIX="$HOME/mafia2-re-data/ios/ffmpeg"
+          if [ ! -f "$FFMPEG_PREFIX/lib/libavcodec.a" ] || [ ! -f "$FFMPEG_PREFIX/lib/libavformat.a" ] || [ ! -f "$FFMPEG_PREFIX/lib/libavutil.a" ]; then
+            echo "== Building Bink-only FFmpeg for iOS =="
+            IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+            CLANG=$(xcrun --sdk iphoneos -f clang)
+            CLANGXX=$(xcrun --sdk iphoneos -f clang++)
+            AR=$(xcrun --sdk iphoneos -f ar)
+            RANLIB=$(xcrun --sdk iphoneos -f ranlib)
+            STRIP=$(xcrun --sdk iphoneos -f strip)
+            NCPU=$(sysctl -n hw.ncpu)
 
-              git clone -q --depth 1 --branch n7.1 https://github.com/FFmpeg/FFmpeg.git /tmp/ffmpeg-src
-              (
-                cd /tmp/ffmpeg-src
-                ./configure \
-                  --prefix="$FFMPEG_PREFIX" \
-                  --enable-cross-compile \
-                  --arch=arm64 \
-                  --target-os=darwin \
-                  --cc="$CLANG" \
-                  --cxx="$CLANGXX" \
-                  --ar="$AR" \
-                  --ranlib="$RANLIB" \
-                  --strip="$STRIP" \
-                  --sysroot="$IOS_SDK" \
-                  --extra-cflags="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=17.0" \
-                  --extra-ldflags="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=17.0" \
-                  --enable-static \
-                  --disable-shared \
-                  --disable-programs \
-                  --disable-doc \
-                  --disable-everything \
-                  --disable-autodetect \
-                  --disable-zlib \
-                  --disable-bzlib \
-                  --disable-iconv \
-                  --disable-network \
-                  --disable-avdevice \
-                  --disable-avfilter \
-                  --disable-swscale \
-                  --disable-swresample \
-                  --disable-postproc \
-                  --disable-asm \
-                  --enable-protocol=file \
-                  --enable-demuxer=bink,binka \
-                  --enable-decoder=bink,binkaudio_dct,binkaudio_rdft
-                make -j"$NCPU"
-                make install
-              )
-              rm -rf /tmp/ffmpeg-src
-            fi
+            rm -rf /tmp/ffmpeg-src
+            git clone -q --depth 1 --branch n7.1 https://github.com/FFmpeg/FFmpeg.git /tmp/ffmpeg-src
+            (
+              cd /tmp/ffmpeg-src
+              ./configure \
+                --prefix="$FFMPEG_PREFIX" \
+                --enable-cross-compile \
+                --arch=arm64 \
+                --target-os=darwin \
+                --cc="$CLANG" \
+                --cxx="$CLANGXX" \
+                --ar="$AR" \
+                --ranlib="$RANLIB" \
+                --strip="$STRIP" \
+                --extra-cflags="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=17.0" \
+                --extra-ldflags="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=17.0" \
+                --enable-static \
+                --disable-shared \
+                --disable-programs \
+                --disable-doc \
+                --disable-everything \
+                --disable-autodetect \
+                --disable-zlib \
+                --disable-bzlib \
+                --disable-lzma \
+                --disable-iconv \
+                --disable-network \
+                --disable-avdevice \
+                --disable-avfilter \
+                --disable-swscale \
+                --disable-swresample \
+                --disable-postproc \
+                --disable-asm \
+                --enable-protocol=file \
+                --enable-demuxer=bink,binka \
+                --enable-decoder=bink,binkaudio_dct,binkaudio_rdft
+              make -j"$NCPU"
+              make install
+            )
+            rm -rf /tmp/ffmpeg-src
           fi
 
+          ls -lh "$FFMPEG_PREFIX/lib/libavformat.a" "$FFMPEG_PREFIX/lib/libavcodec.a" "$FFMPEG_PREFIX/lib/libavutil.a"
           rm -rf "$HOME/mafia2-re-data/src/build-glslang" "$HOME/mafia2-re-data/src/glslang" "$HOME/mafia2-re-data/src/build-sdl2-ios"
 
       - name: Recompile & build iOS static libs (prepare-game.sh)
