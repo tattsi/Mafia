@@ -108,11 +108,27 @@ jobs:
           EOF
 
       - name: Clone DXVK fork
+        env:
+          GIT_TERMINAL_PROMPT: "0"
         run: |
           mkdir -p "$HOME/mafia2-re-data/src"
-          git clone --recursive https://github.com/VinTeRuS/dxvk.git "$HOME/mafia2-re-data/src/dxvk"
+          if git ls-remote https://github.com/dedsec-reth0/dxvk.git >/dev/null 2>&1; then
+            echo "Using dedsec-reth0/dxvk"
+            git clone --recursive https://github.com/dedsec-reth0/dxvk.git "$HOME/mafia2-re-data/src/dxvk"
+          else
+            echo "Using VinTeRuS/dxvk"
+            git clone --recursive https://github.com/VinTeRuS/dxvk.git "$HOME/mafia2-re-data/src/dxvk"
+          fi
+
+      - name: Cache iOS dependencies
+        id: cache-ios-deps
+        uses: actions/cache@v4
+        with:
+          path: ~/mafia2-re-data/ios
+          key: ios-deps-v2
 
       - name: Build iOS dependencies (MoltenVK, SDL2, FFmpeg, DXVK)
+        if: steps.cache-ios-deps.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -129,14 +145,12 @@ jobs:
 
           echo "=== 1. MoltenVK ==="
           MVK_URL=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/KhronosGroup/MoltenVK/releases/latest | jq -r '.assets[] | select(.name | test("MoltenVK-.*\\.tar$")) | .browser_download_url' | head -n 1)
-          echo "Downloading: $MVK_URL"
           curl -fsSL "$MVK_URL" -o /tmp/deps/moltenvk.tar
           mkdir -p /tmp/deps/mvk
           tar -xf /tmp/deps/moltenvk.tar -C /tmp/deps/mvk
 
           MVK_HDR=$(find /tmp/deps/mvk -name "vk_mvk_moltenvk.h" | head -n 1)
           MVK_INC_DIR=$(dirname "$(dirname "$MVK_HDR")")
-          echo "Found MoltenVK include dir: $MVK_INC_DIR"
           cp -R "$MVK_INC_DIR"/* "$IOS_PREFIX/include/"
 
           find /tmp/deps/mvk \( -path "*ios-arm64*" -o -path "*iOS*" \) ! -path "*simulator*" \( -name "libMoltenVK.a" -o -name "libMoltenVK.dylib" \) -exec cp {} "$IOS_PREFIX/lib/" \;
@@ -144,7 +158,6 @@ jobs:
           if [ -n "$MVK_XCFW" ]; then
             cp -R "$MVK_XCFW" "$IOS_PREFIX/"
           fi
-          ls -la "$IOS_PREFIX/lib"
 
           echo "=== 2. SDL2 ==="
           git clone --depth 1 --branch release-2.30.10 https://github.com/libsdl-org/SDL.git /tmp/deps/sdl2
@@ -189,7 +202,25 @@ jobs:
             make install
           )
 
-          echo "=== 4. DXVK (iOS arm64) ==="
+          echo "=== 4. Patch & Build DXVK (iOS arm64) ==="
+          python3 - << 'EOF'
+          import os, re
+          dxvk_dir = os.path.expanduser("~/mafia2-re-data/src/dxvk")
+          for root, _, files in os.walk(os.path.join(dxvk_dir, "src")):
+              for f in files:
+                  if f.endswith((".cpp", ".h", ".c")):
+                      p = os.path.join(root, f)
+                      txt = open(p, "r", encoding="utf-8", errors="ignore").read()
+                      new_txt = re.sub(
+                          r'pthread_setname_np\s*\(\s*(?:pthread_self\(\)|[^,()]+)\s*,',
+                          'pthread_setname_np(',
+                          txt
+                      )
+                      if new_txt != txt:
+                          print(f"Patched pthread_setname_np in {p}")
+                          open(p, "w", encoding="utf-8").write(new_txt)
+          EOF
+
           export PKG_CONFIG_LIBDIR="$IOS_PREFIX/lib/pkgconfig"
           export CMAKE_PREFIX_PATH="$IOS_PREFIX"
 
