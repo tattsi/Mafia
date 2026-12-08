@@ -37,17 +37,41 @@ jobs:
           mkdir -p /tmp/physx_msi "$HOME/mafia2-re-data/game/physx" physx-out
           curl -fL "https://us.download.nvidia.com/Windows/9.12.1031/PhysX-9.12.1031-SystemSoftware.msi" -o /tmp/physx.msi
           msiextract -C /tmp/physx_msi /tmp/physx.msi
-          echo "=== Found PhysXCore ==="
-          find /tmp/physx_msi -iname "*PhysXCore*.dll"
-          PHYSX_CORE=$(find /tmp/physx_msi -iname "*PhysXCore*.dll" | grep -i "2.*8.*3" | grep -iv "64" | head -n 1)
-          NX_COOKING=$(find /tmp/physx_msi -iname "*NxCooking*.dll" | grep -i "2.*8.*3" | grep -iv "64" | head -n 1)
-          if [ -z "$PHYSX_CORE" ] || [ -z "$NX_COOKING" ]; then
-            echo "ERROR: PhysX 2.8.3 DLLs not found!"
-            exit 1
-          fi
-          cp "$PHYSX_CORE" "$HOME/mafia2-re-data/game/physx/PhysXCore_283.dll"
-          cp "$NX_COOKING" "$HOME/mafia2-re-data/game/physx/NxCooking_283.dll"
-          cp "$HOME/mafia2-re-data/game/physx/"*.dll physx-out/
+          python3 - << 'EOF'
+          import os, shutil, pefile
+
+          target_dir = os.path.expanduser("~/mafia2-re-data/game/physx")
+          found = False
+
+          for root, _, files in os.walk("/tmp/physx_msi"):
+              for f in files:
+                  if f.lower() == "physxcore.dll":
+                      path = os.path.join(root, f)
+                      try:
+                          pe = pefile.PE(path, fast_load=True)
+                          pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"]])
+                          if hasattr(pe, "VS_FIXEDFILEINFO") and pe.VS_FIXEDFILEINFO:
+                              v = pe.VS_FIXEDFILEINFO[0]
+                              ver = f"{v.FileVersionMS >> 16}.{v.FileVersionMS & 0xFFFF}.{v.FileVersionLS >> 16}.{v.FileVersionLS & 0xFFFF}"
+                              print(f"Found {ver} at {path}")
+                              if ver.startswith("2.8.3.") and pe.FILE_HEADER.Machine == 0x14c:
+                                  cooking = os.path.join(root, "NxCooking.dll")
+                                  if os.path.exists(cooking):
+                                      shutil.copy2(path, os.path.join(target_dir, "PhysXCore_283.dll"))
+                                      shutil.copy2(cooking, os.path.join(target_dir, "NxCooking_283.dll"))
+                                      shutil.copy2(path, "physx-out/PhysXCore_283.dll")
+                                      shutil.copy2(cooking, "physx-out/NxCooking_283.dll")
+                                      print(f"Copied PhysX 2.8.3 from {root}")
+                                      found = True
+                                      break
+                      except Exception as e:
+                          print(f"Skip {path}: {e}")
+              if found:
+                  break
+
+          if not found:
+              raise SystemExit("ERROR: PhysX 2.8.3 x86 DLLs not found!")
+          EOF
           ls -lh "$HOME/mafia2-re-data/game/physx"
 
       - name: Clone DXVK fork
