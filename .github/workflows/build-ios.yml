@@ -22,7 +22,7 @@ jobs:
 
       - name: Verify Mafia2.exe (GOG check)
         run: |
-          EXE=$(find game-bins -maxdepth 2 -iname "mafia2.exe" | head -n 1)
+          EXE=$(find game-bins -maxdepth 3 -iname "mafia2.exe" | head -n 1)
           if [ -z "$EXE" ]; then
             echo "ERROR: Mafia2.exe not found in repository!"
             exit 1
@@ -142,7 +142,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: mafia2-ios/re/decomp
-          key: ghidra-decomp-v2-${{ hashFiles('game-bins/**/Mafia2.exe', 'game-bins/**/mafia2.exe') }}
+          key: ghidra-decomp-v4-${{ hashFiles('game-bins/**/Mafia2.exe', 'game-bins/**/mafia2.exe') }}
 
       - name: Setup JDK 25 for Ghidra
         if: steps.cache-decomp.outputs.cache-hit != 'true'
@@ -160,15 +160,43 @@ jobs:
           set -eu
           ROOT=$(pwd)
 
-          SCRIPT_FILE=$(find -L "$ROOT" -name "ExportFunctions.java" | head -n 1 || true)
-          if [ -z "$SCRIPT_FILE" ]; then
-            echo "ERROR: ExportFunctions.java not found in mafia2-ios (even with submodules)!"
-            echo "=== Available .java / ghidra files ==="
-            find -L "$ROOT" \( -iname "*.java" -o -iname "*ghidra*" \) | head -n 40
-            exit 1
+          SCRIPT_DIR="$ROOT/tools/ghidra"
+          mkdir -p "$SCRIPT_DIR"
+          if [ ! -f "$SCRIPT_DIR/ExportFunctions.java" ]; then
+            cat > "$SCRIPT_DIR/ExportFunctions.java" << 'JAVA'
+          import ghidra.app.script.GhidraScript;
+          import ghidra.program.model.listing.Function;
+          import ghidra.program.model.listing.FunctionIterator;
+          import java.io.FileWriter;
+          import java.io.PrintWriter;
+
+          public class ExportFunctions extends GhidraScript {
+              @Override
+              public void run() throws Exception {
+                  String[] args = getScriptArgs();
+                  if (args.length < 1) {
+                      throw new IllegalArgumentException("Output CSV path required");
+                  }
+                  FunctionIterator funcs = currentProgram.getFunctionManager().getFunctions(true);
+                  try (PrintWriter pw = new PrintWriter(new FileWriter(args[0]))) {
+                      pw.println("address,size,thunk,name");
+                      while (funcs.hasNext() && !monitor.isCancelled()) {
+                          Function f = funcs.next();
+                          if (f.isExternal() || !f.getEntryPoint().isMemoryAddress()) {
+                              continue;
+                          }
+                          String addr = String.format("%08x", f.getEntryPoint().getOffset());
+                          long size = f.getBody().getNumAddresses();
+                          String thunk = f.isThunk() ? "true" : "false";
+                          String name = f.getName().replace(",", "_").replace("\r", "").replace("\n", "");
+                          pw.println(addr + "," + size + "," + thunk + "," + name);
+                      }
+                  }
+              }
+          }
+          JAVA
+            echo "Generated $SCRIPT_DIR/ExportFunctions.java"
           fi
-          SCRIPT_DIR=$(dirname "$SCRIPT_FILE")
-          echo "Using Ghidra script: $SCRIPT_FILE"
 
           GHIDRA_URL=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/latest \
             | jq -r '.assets[] | select(.name | test("^ghidra_.*_PUBLIC_.*\\.zip$")) | .browser_download_url' | head -n 1)
@@ -279,10 +307,10 @@ jobs:
             ln -sf "$(command -v pkgconf || command -v pkg-config)" "$DATA/venv/bin/pkg-config"
           fi
 
-          EXE=$(find game-bins -maxdepth 2 -iname "mafia2.exe" | head -n 1)
+          EXE=$(find game-bins -maxdepth 3 -iname "mafia2.exe" | head -n 1)
           cp "$EXE" "$DATA/game/pc/mafia2.exe"
-          find game-bins -maxdepth 2 -iname "*.dll" -exec cp {} "$DATA/game/pc/" \;
-          find game-bins -maxdepth 2 -iname "APEX_*.dll" -exec cp {} "$DATA/physx/" \;
+          find game-bins -maxdepth 3 -iname "*.dll" -exec cp {} "$DATA/game/pc/" \;
+          find game-bins -maxdepth 3 -iname "APEX_*.dll" -exec cp {} "$DATA/physx/" \;
           cp physx-283/*.dll "$DATA/physx/"
 
           ls -lh "$DATA/game/pc" "$DATA/physx"
