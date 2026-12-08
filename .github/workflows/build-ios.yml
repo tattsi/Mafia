@@ -36,16 +36,39 @@ jobs:
         run: |
           mkdir -p /tmp/physx_exe /tmp/physx_msi "$HOME/mafia2-re-data/game/physx" physx-out
           curl -fL "https://us.download.nvidia.com/Windows/9.10.0513/PhysX_9.10.0513_SystemSoftware.exe" -o /tmp/physx.exe
-          7z x /tmp/physx.exe -o/tmp/physx_exe -y || true
-          for msi in $(find /tmp/physx_exe -iname "*.msi"); do
-            msiextract -C /tmp/physx_msi "$msi" || true
-          done
+          7z x /tmp/physx.exe -o/tmp/physx_exe -y > /dev/null || true
+
           python3 - << 'EOF'
-          import os, shutil, pefile
+          import os, shutil, subprocess, pefile
 
+          MSI_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
           target_dir = os.path.expanduser("~/mafia2-re-data/game/physx")
-          found = False
 
+          # 1. Находим встроенный MSI внутри распакованных секций EXE по сигнатуре
+          msi_count = 0
+          for root, _, files in os.walk("/tmp/physx_exe"):
+              for f in files:
+                  path = os.path.join(root, f)
+                  if os.path.getsize(path) < 1024 * 1024:
+                      continue
+                  with open(path, "rb") as fp:
+                      head = fp.read(8)
+                  if head == MSI_MAGIC:
+                      msi_count += 1
+                      print(f"Extracting embedded MSI: {path}")
+                      subprocess.run(["msiextract", "-C", "/tmp/physx_msi", path], check=False)
+                  else:
+                      # Если внутри CAB/архив — пробуем дораспаковать через 7z
+                      subprocess.run(["7z", "x", path, "-o/tmp/physx_msi", "-y"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+          # 2. Если внутри physx_msi нашлись ещё .msi — распаковываем и их
+          for root, _, files in os.walk("/tmp/physx_msi"):
+              for f in files:
+                  if f.lower().endswith(".msi"):
+                      subprocess.run(["msiextract", "-C", "/tmp/physx_msi", os.path.join(root, f)], check=False)
+
+          # 3. Ищем 32-битный PhysXCore.dll версии 2.8.3.* и NxCooking.dll рядом с ним
+          found = False
           for search_root in ["/tmp/physx_msi", "/tmp/physx_exe"]:
               for root, _, files in os.walk(search_root):
                   for f in files:
@@ -65,7 +88,7 @@ jobs:
                                           shutil.copy2(cooking, os.path.join(target_dir, "NxCooking_283.dll"))
                                           shutil.copy2(path, "physx-out/PhysXCore_283.dll")
                                           shutil.copy2(cooking, "physx-out/NxCooking_283.dll")
-                                          print(f"Copied PhysX 2.8.3 from {root}")
+                                          print(f"SUCCESS: Copied PhysX 2.8.3 from {root}")
                                           found = True
                                           break
                           except Exception as e:
@@ -78,6 +101,7 @@ jobs:
           if not found:
               raise SystemExit("ERROR: PhysX 2.8.3 x86 DLLs not found!")
           EOF
+
           ls -lh "$HOME/mafia2-re-data/game/physx"
 
       - name: Clone DXVK fork
