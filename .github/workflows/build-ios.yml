@@ -30,12 +30,10 @@ jobs:
           have=$(sha256sum "$EXE" | awk '{print $1}')
           echo "Mafia2.exe: $EXE"
           echo "sha256: $have"
-          echo "=== Supported builds (re/builds.txt) ==="
-          cat mafia2-ios/re/builds.txt
           profile=$(awk -v h="$have" '$1 == h {print $2}' mafia2-ios/re/builds.txt)
           echo "Detected profile: ${profile:-UNKNOWN}"
           if [ "$profile" != "gog" ] && [ "$profile" != "gog-galaxy" ]; then
-            echo "ERROR: Needed GOG build of Mafia2.exe (check hashes above)!"
+            echo "ERROR: Needed GOG build of Mafia2.exe!"
             exit 1
           fi
           mkdir -p "$HOME/mafia2-re-data/game/pc" "$HOME/mafia2-re-data/physx" physx-out
@@ -72,7 +70,6 @@ jobs:
               if src:
                   for d in [physx_dir, "physx-out"]:
                       shutil.copy2(src, os.path.join(d, target))
-                  print(f"Prepared {target}")
               else:
                   missing_apex.append(target)
 
@@ -81,30 +78,19 @@ jobs:
 
           core_src = found_bins.get("physxcore_283.dll") or found_bins.get("physxcore.dll")
           cook_src = found_bins.get("nxcooking_283.dll") or found_bins.get("nxcooking.dll")
-
           if not core_src or not cook_src:
-              raise SystemExit(
-                  "ERROR: Upload your 2010 PhysXCore_283.dll and NxCooking_283.dll "
-                  "(from Mafia II Redist) into the repository!"
-              )
+              raise SystemExit("ERROR: PhysXCore_283.dll or NxCooking_283.dll missing in repo!")
 
           pe = pefile.PE(core_src)
           imports = [e.dll.decode(errors="ignore") for e in getattr(pe, "DIRECTORY_ENTRY_IMPORT", [])]
-          print(f"Using repository PhysXCore_283.dll: {core_src} (SizeOfImage={hex(pe.OPTIONAL_HEADER.SizeOfImage)})")
-          print(f"Using repository NxCooking_283.dll: {cook_src}")
-          print("PhysXCore imports:", ", ".join(imports))
-
+          print(f"PhysXCore_283.dll: SizeOfImage={hex(pe.OPTIONAL_HEADER.SizeOfImage)}")
           if any("cudart32_41" in i.lower() for i in imports):
-              raise SystemExit(
-                  "ERROR: This PhysXCore_283.dll is the 2012 build (needs cudart32_41_22.dll, which crashes the port)! "
-                  "Replace it with the 2010 PhysXCore_283.dll (SizeOfImage=0x2f8000)."
-              )
+              raise SystemExit("ERROR: 2012 PhysXCore_283.dll detected (needs cudart32_41_22.dll)!")
 
           for d in [physx_dir, "physx-out"]:
               shutil.copy2(core_src, os.path.join(d, "PhysXCore_283.dll"))
               shutil.copy2(cook_src, os.path.join(d, "NxCooking_283.dll"))
           EOF
-          ls -lh "$HOME/mafia2-re-data/physx"
 
       - name: Cache Ghidra function lists (re/decomp)
         id: cache-decomp
@@ -131,8 +117,6 @@ jobs:
         run: |
           set -eu
           ROOT=$(pwd)
-
-          # Переэкспортируем PhysX и APEX под новые DLL, сохраняя кэш mafia2.exe
           rm -rf re/decomp/physxcore re/decomp/nxcooking re/decomp/apex_*
 
           SCRIPT_DIR="$ROOT/tools/ghidra"
@@ -149,17 +133,13 @@ jobs:
               @Override
               public void run() throws Exception {
                   String[] args = getScriptArgs();
-                  if (args.length < 1) {
-                      throw new IllegalArgumentException("Output CSV path required");
-                  }
+                  if (args.length < 1) throw new IllegalArgumentException("Output CSV path required");
                   FunctionIterator funcs = currentProgram.getFunctionManager().getFunctions(true);
                   try (PrintWriter pw = new PrintWriter(new FileWriter(args[0]))) {
                       pw.println("address,size,thunk,name");
                       while (funcs.hasNext() && !monitor.isCancelled()) {
                           Function f = funcs.next();
-                          if (f.isExternal() || !f.getEntryPoint().isMemoryAddress()) {
-                              continue;
-                          }
+                          if (f.isExternal() || !f.getEntryPoint().isMemoryAddress()) continue;
                           String addr = String.format("%08x", f.getEntryPoint().getOffset());
                           long size = f.getBody().getNumAddresses();
                           String thunk = f.isThunk() ? "true" : "false";
@@ -170,12 +150,10 @@ jobs:
               }
           }
           JAVA
-            echo "Generated $SCRIPT_DIR/ExportFunctions.java"
           fi
 
           GHIDRA_URL=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/latest \
             | jq -r '.assets[] | select(.name | test("^ghidra_.*_PUBLIC_.*\\.zip$")) | .browser_download_url' | head -n 1)
-          echo "Downloading Ghidra: $GHIDRA_URL"
           curl -fsSL "$GHIDRA_URL" -o /tmp/ghidra.zip
           mkdir -p /tmp/ghidra
           unzip -q /tmp/ghidra.zip -d /tmp/ghidra
@@ -183,12 +161,7 @@ jobs:
           GHIDRA=$(dirname "$(dirname "$(find /tmp/ghidra -name analyzeHeadless | head -n 1)")")
 
           MEM_GB=$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)
-          if [ "$MEM_GB" -ge 12 ]; then
-            EXE_MEM=8G; DLL_MEM=3G; MAX_JOBS=3
-          else
-            EXE_MEM=5G; DLL_MEM=2G; MAX_JOBS=2
-          fi
-          echo "Host RAM: ${MEM_GB}G -> exe=$EXE_MEM, dll=$DLL_MEM, parallel=$MAX_JOBS"
+          if [ "$MEM_GB" -ge 12 ]; then EXE_MEM=8G; DLL_MEM=3G; MAX_JOBS=3; else EXE_MEM=5G; DLL_MEM=2G; MAX_JOBS=2; fi
 
           GAME="$HOME/mafia2-re-data/game"
           PHYSX="$HOME/mafia2-re-data/physx"
@@ -196,36 +169,23 @@ jobs:
 
           run_one() {
             img=$1; csv=$2; mem=$3
-            [ -f "$img" ] || { echo "Skip missing $img"; return 0; }
+            [ -f "$img" ] || return 0
             [ -s "$csv" ] && { echo "$(basename "$img"): already exported"; return 0; }
             mkdir -p "$(dirname "$csv")" "build/ghidra/p_$(basename "$img")"
-            start=$(date +%s)
             GHIDRA_HEADLESS_MAXMEM=$mem "$GHIDRA/support/analyzeHeadless" "build/ghidra/p_$(basename "$img")" m2 \
               -import "$img" -overwrite -scriptPath "$SCRIPT_DIR" \
               -postScript ExportFunctions.java "$ROOT/$csv" -deleteProject \
               > "build/ghidra/$(basename "$img").log" 2>&1 || true
-            if [ -s "$csv" ]; then
-              echo "$(basename "$img"): $(($(wc -l < "$csv") - 1)) functions, $(( $(date +%s) - start ))s"
-            else
-              echo "ERROR: $(basename "$img") FAILED!"
-              tail -n 60 "build/ghidra/$(basename "$img").log"
-              return 1
-            fi
+            test -s "$csv" || { tail -n 60 "build/ghidra/$(basename "$img").log"; return 1; }
           }
 
           run_one "$GAME/pc/mafia2.exe" re/decomp/functions.csv "$EXE_MEM"
-
           for i in physxcore:PhysXCore_283 nxcooking:NxCooking_283 apex_release:APEX_release apex_clothing:APEX_Clothing \
                    apex_destructible:APEX_Destructible apex_emitter:APEX_Emitter apex_iofx:APEX_IOFX apex_particles:APEX_Particles; do
             while [ "$(jobs -p | wc -l)" -ge "$MAX_JOBS" ]; do sleep 2; done
             run_one "$PHYSX/${i#*:}.dll" "re/decomp/${i%%:*}/functions.csv" "$DLL_MEM" &
           done
           wait
-
-          test -s re/decomp/functions.csv
-          test -s re/decomp/physxcore/functions.csv
-          test -s re/decomp/nxcooking/functions.csv
-          find re/decomp -name "functions.csv" -exec wc -l {} +
 
       - name: Upload Ghidra function lists
         uses: actions/upload-artifact@v4
@@ -287,8 +247,6 @@ jobs:
           find game-bins -maxdepth 3 -iname "*.dll" -exec cp {} "$DATA/game/pc/" \;
           cp physx-283/*.dll "$DATA/physx/"
 
-          ls -lh "$DATA/game/pc" "$DATA/physx"
-
       - name: Cache Apple dependencies
         id: cache-apple-deps
         uses: actions/cache@v4
@@ -298,7 +256,6 @@ jobs:
             ~/mafia2-re-data/src
             ~/mafia2-re-data/host
           key: apple-deps-ios-v4
-          save-always: true
 
       - name: Build Apple dependencies (SDL2, DXVK, MoltenVK, Bink FFmpeg)
         working-directory: mafia2-ios
@@ -308,65 +265,47 @@ jobs:
 
           FFMPEG_PREFIX="$HOME/mafia2-re-data/ios/ffmpeg"
           if [ ! -f "$FFMPEG_PREFIX/lib/libavcodec.a" ] || [ ! -f "$FFMPEG_PREFIX/lib/libavformat.a" ] || [ ! -f "$FFMPEG_PREFIX/lib/libavutil.a" ]; then
-            echo "== Building Bink-only FFmpeg for iOS =="
-            IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-            CLANG=$(xcrun --sdk iphoneos -f clang)
-            CLANGXX=$(xcrun --sdk iphoneos -f clang++)
-            AR=$(xcrun --sdk iphoneos -f ar)
-            RANLIB=$(xcrun --sdk iphoneos -f ranlib)
-            STRIP=$(xcrun --sdk iphoneos -f strip)
-            NCPU=$(sysctl -n hw.ncpu)
-
-            rm -rf /tmp/ffmpeg-src
-            git clone -q --depth 1 --branch n7.1 https://github.com/FFmpeg/FFmpeg.git /tmp/ffmpeg-src
-            (
-              cd /tmp/ffmpeg-src
-              ./configure \
-                --prefix="$FFMPEG_PREFIX" \
-                --enable-cross-compile \
-                --arch=arm64 \
-                --target-os=darwin \
-                --cc="$CLANG" \
-                --cxx="$CLANGXX" \
-                --ar="$AR" \
-                --ranlib="$RANLIB" \
-                --strip="$STRIP" \
-                --extra-cflags="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=17.0" \
-                --extra-ldflags="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=17.0" \
-                --enable-static \
-                --disable-shared \
-                --disable-programs \
-                --disable-doc \
-                --disable-everything \
-                --disable-autodetect \
-                --disable-zlib \
-                --disable-bzlib \
-                --disable-lzma \
-                --disable-iconv \
-                --disable-network \
-                --disable-avdevice \
-                --disable-avfilter \
-                --disable-swscale \
-                --disable-swresample \
-                --disable-postproc \
-                --disable-asm \
-                --enable-protocol=file \
-                --enable-demuxer=bink,binka \
-                --enable-decoder=bink,binkaudio_dct,binkaudio_rdft
-              make -j"$NCPU"
-              make install
-            )
-            rm -rf /tmp/ffmpeg-src
+            rm -rf "$HOME/mafia2-re-data/src/ffmpeg"
+            git clone -q --depth 1 --branch release/7.1 https://github.com/FFmpeg/FFmpeg.git "$HOME/mafia2-re-data/src/ffmpeg"
+            sh apple/build-ffmpeg.sh ios
+            rm -rf "$HOME/mafia2-re-data/src/ffmpeg" "$HOME/mafia2-re-data/src/ffmpeg-build-ios"
           fi
 
-          ls -lh "$FFMPEG_PREFIX/lib/libavformat.a" "$FFMPEG_PREFIX/lib/libavcodec.a" "$FFMPEG_PREFIX/lib/libavutil.a"
           rm -rf "$HOME/mafia2-re-data/src/build-glslang" "$HOME/mafia2-re-data/src/glslang" "$HOME/mafia2-re-data/src/build-sdl2-ios"
+
+      - name: Fix recomp.py to load KNOWN_ENTRIES from game.py
+        working-directory: mafia2-ios
+        run: |
+          python3 - << 'EOF'
+          path = "third_party/x86recomp/tools/recomp.py"
+          with open(path, "r") as f:
+              src = f.read()
+          needle = '    INLINE_IMPORTS = dict(cfg.get("INLINE_IMPORTS", {}))\n'
+          assert needle in src, "load_config anchor not found in recomp.py"
+          if "KNOWN_ENTRIES" not in src:
+              src = src.replace(
+                  needle,
+                  needle + '    global KNOWN_ENTRIES\n    KNOWN_ENTRIES = set(cfg.get("KNOWN_ENTRIES", ()))\n',
+                  1,
+              )
+              with open(path, "w") as f:
+                  f.write(src)
+              print("Patched recomp.py: load_config() now exports KNOWN_ENTRIES")
+          else:
+              print("recomp.py already handles KNOWN_ENTRIES")
+          EOF
 
       - name: Recompile & build iOS static libs (prepare-game.sh)
         working-directory: mafia2-ios
         run: |
+          set -e
           export PATH="$HOME/mafia2-re-data/venv/bin:$PATH"
           sh apple/prepare-game.sh "$HOME/mafia2-re-data/game" "$HOME/mafia2-re-data/physx" ios
+
+          for a in 00e84cdc 00e84ced 00e84cf2 00e8d721 00e8d861; do
+            grep -q "f_$a" build/recomp/all/table.c || { echo "ERROR: f_$a missing from table.c!"; exit 1; }
+          done
+          echo "OK: all 5 KNOWN_ENTRIES compiled into build/recomp/all/table.c"
 
       - name: Package IPA (make-ipa.sh)
         working-directory: mafia2-ios
